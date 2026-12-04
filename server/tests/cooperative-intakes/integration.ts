@@ -1,3 +1,4 @@
+import {historicalTests} from "./historical.integration";
 import {fieldCompletionTests} from "./field-completion.integration";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -147,6 +148,13 @@ async function main() {
     assert.equal(conflicts[0].bucket, "CONFLICT");
     console.log("PASS: generator delivery, tenant isolation, permissions, avulso compatibility, cooperative pickup, arrival, idempotency, kg/liters, history and analytics");
     await fieldCompletionTests(app);
+    await historicalTests(app);
+    if(process.env.KATUA_HISTORICAL_BROWSER){
+      await app.listen({host:"127.0.0.1",port:3351});
+      const token=app.jwt.sign({sub:"a",role:"COOPERATIVE",authVersion:0});
+      const child=spawn(process.execPath,[process.env.KATUA_HISTORICAL_BROWSER],{stdio:"inherit",env:{...process.env,PANEL_QA_TOKEN:token}});
+      assert.equal(await new Promise(resolve=>child.once("exit",resolve)),0);
+    }
     if(process.env.KATUA_PANEL_CONTINUATION_BROWSER){
       await app.listen({host:"127.0.0.1",port:3351});
       const token=app.jwt.sign({sub:"a",role:"COOPERATIVE",authVersion:0});

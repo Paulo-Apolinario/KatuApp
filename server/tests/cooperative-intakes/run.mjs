@@ -30,6 +30,7 @@ try {
   console.log("PASS: FIELD_IN reproduces SQL 23514 against the deployed pre-fix constraint");
   await db.exec(readFileSync(path.join(root, "prisma/migrations/20261204130000_field_stock_movement_kinds/migration.sql"), "utf8"));
   console.log("PASS: legacy deployed stock constraints reproduced and incoming-kind migration applied");
+  await db.exec(readFileSync(path.join(root,"prisma/migrations/20261204150000_historical_stock_entries/migration.sql"),"utf8"));
   await server.start();
   const child = spawn(process.execPath, ["--import", "tsx", "tests/cooperative-intakes/integration.ts"], {
     cwd: root, stdio: "inherit", env: { ...process.env, DATABASE_URL: "postgresql://postgres:postgres@127.0.0.1:54347/postgres?connection_limit=1", JWT_SECRET: "cooperative-intakes-disposable-local-secret", NODE_ENV: "test", APP_ENV: "local", LOG_LEVEL: "silent", KATUA_INTAKES_TEST: "1" },

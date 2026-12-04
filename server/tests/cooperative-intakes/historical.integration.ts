@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {Prisma} from '@prisma/client';
+import {prisma} from '../../src/lib/prisma';
+import {relations} from '../../src/modules/analytics/participation.service';
+import {civilDay,participationQuery} from '../../src/modules/analytics/participation.schemas';
+export async function historicalTests(app:any){
+ const call=async(method:string,url:string,body?:any,status=200,who='a')=>{const r=await app.inject({method,url,payload:body,headers:{authorization:'Bearer '+app.jwt.sign({sub:who,role:who==='cat'?'COLLECTOR':'COOPERATIVE',authVersion:0})}});assert.equal(r.statusCode,status,r.body);return r.json();};
+ for(const [id,unit] of [['historical-paper','KG'],['historical-oil','LITER']] as const)await prisma.wasteStockItem.create({data:{id,cooperativeId:'coop-a',name:id,category:'Teste',unit,defaultUnit:unit}});
+ const date=civilDay(new Date(Date.now()-14*86400000)),received=civilDay(new Date(Date.now()-13*86400000));
+ const body={operationId:randomUUID(),collectionDate:date,receivedDate:received,generatorId:'gen-a',origin:{description:'Anotação em papel',team:'Equipe da época'},materials:[{wasteTypeId:'historical-paper',quantity:45.125},{wasteTypeId:'historical-oil',quantity:12}],reference:'Ficha teste 123',reason:'Transcrição do caderno de coletas anteriores.',storageLocation:'Galpão da cooperativa',confirmedUnregistered:true};
+ const before=Number((await prisma.generator.findUniqueOrThrow({where:{id:'gen-a'}})).totalKg),start=Date.now();
+ const c=(await call('POST','/material-intakes/historical',body,201)).collection;
+ assert.equal(c.status,'COMPLETED');assert.equal(c.quantityReviewVersion,1);assert.equal(c.fieldCompletedByUserId,null);assert.equal(c.receivedByUserId,null);assert.equal(c.collectedAt,`${date}T03:00:00.000Z`);assert.equal(c.receivedAt,`${received}T03:00:00.000Z`);assert(new Date(c.createdAt).getTime()>=start);assert(new Date(c.completedAt).getTime()>=start);
+ assert.equal(c.intakeOrigin.historical,true);assert.equal(c.intakeOrigin.completedInField,false);assert.equal(c.intakeOrigin.completedHistorically,true);assert.equal(c.intakeOrigin.historicalCollectionTime,null);assert.equal(c.intakeOrigin.historicalReference,body.reference);assert.equal(c.intakeOrigin.registeredByUserId,'a');
+ const lots=await prisma.wasteStockLot.findMany({where:{originCollectionId:c.id},include:{movements:true}});assert.equal(lots.length,2);assert(lots.every(l=>l.origin==='HISTORICAL_PANEL'&&l.storageLocation===body.storageLocation&&l.movements.length===1&&l.movements[0].kind==='HISTORICAL_IN'&&l.movements[0].movementDate.toISOString()===c.receivedAt&&l.movements[0].createdAt.getTime()>=start));assert.equal(Number(lots.find(l=>l.unit==='LITER')?.availableQuantity),12);
+ const total=Number((await prisma.generator.findUniqueOrThrow({where:{id:'gen-a'}})).totalKg);assert(Math.abs(total-before-45.125)<0.000001);
+ const replay=await Promise.all([call('POST','/material-intakes/historical',body,201),call('POST','/material-intakes/historical',body,201)]);assert(replay.every(r=>r.collection.id===c.id));assert.equal(await prisma.wasteStockLot.count({where:{originCollectionId:c.id}}),2);
+ await call('POST','/material-intakes/historical',{...body,notes:'Conteúdo alterado'},409);
+ const similar=await call('POST','/material-intakes/historical',{...body,operationId:randomUUID()},409);assert.equal(similar.code,'HISTORICAL_SIMILAR_FOUND');assert(similar.candidates.some((v:any)=>v.id===c.id));
+ const second=(await call('POST','/material-intakes/historical',{...body,operationId:randomUUID(),reference:'Ficha teste 124',duplicateJustification:'Outra retirada no mesmo dia, comprovada na ficha 124.'},201)).collection;assert.equal(second.intakeOrigin.historicalSimilarCollections[0],c.id);
+ const own=(await call('GET','/material-intakes?historical=true')).items;assert(own.some((v:any)=>v.id===c.id));assert(own.every((v:any)=>v.intakeOrigin.historical));assert.equal((await call('GET','/material-intakes?historical=true',undefined,200,'b')).items.length,0);
+ await call('POST','/material-intakes/historical',body,409,'b');await call('POST','/material-intakes/historical',{...body,operationId:randomUUID()},403,'cat');
+ const qty=await prisma.wasteStockLot.count();
+ for(const change of [{collectionDate:civilDay()},{collectionDate:'2026-02-30'},{receivedDate:'2000-01-01'},{receivedDate:'2099-01-01'},{collectionTime:'25:00'},{confirmedUnregistered:false},{materials:[]},{materials:[{wasteTypeId:'historical-paper',quantity:0}]},{materials:[{wasteTypeId:'historical-paper',quantity:1.0001}]},{materials:[{wasteTypeId:'historical-paper',quantity:1},{wasteTypeId:'historical-paper',quantity:2}]},{materials:[{wasteTypeId:'foreign',quantity:1}]},{materials:[{wasteTypeId:'inactive',quantity:1}]}])await call('POST','/material-intakes/historical',{...body,...change,operationId:randomUUID()},400);
+ assert.equal(await prisma.wasteStockLot.count(),qty);
+ const unknown=(await call('POST','/material-intakes/historical',{...body,operationId:randomUUID(),generatorId:undefined,origin:{name:'Origem antiga sem cadastro'},collectionTime:'09:25',materials:[{wasteTypeId:'historical-paper',quantity:1}]},201)).collection;assert.equal(unknown.collectedAt,`${date}T12:25:00.000Z`);assert.equal(unknown.generatorId,null);
+ const now=new Date(),q=participationQuery.parse({start:received,end:received});const counts=await prisma.$queryRaw<any[]>(Prisma.sql`${relations('coop-a',q,now)} SELECT id FROM geo_period WHERE id=${c.id}`);assert.equal(counts.length,1);
+ assert.equal(await prisma.extraCollectionOrder.count(),0);assert.equal(await prisma.schedule.count(),0);
+ console.log('PASS: historical panel date/receipt/launch audit, optional time, current stock/lots and liters, SQL kind check, replay/concurrency, duplicate warning and justified exception, scope/role/validation, Analytics by historical receipt');
+}

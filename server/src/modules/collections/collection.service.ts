@@ -1,3 +1,4 @@
+import {historicalDuplicates} from "../material-intakes/historical-intake";
 import { completeFieldIntake } from "../material-intakes/complete-field-intake";
 import { catalogDeclaration } from "../impact/material-profile";
 import { type HistoryPage, pageResult } from "../../shared/history-page";
@@ -405,6 +406,12 @@ export class CollectionService {
         fieldMaterials=prepared.map((m,index)=>input.fieldMaterials[index].quantity==null?{...m,quantity:0,quantityKg:0,quantityPending:true,notes:"Quantidade a conferir na cooperativa."}:m);
       }
       if(input.performedByCooperative){const actor=await tx.user.findUniqueOrThrow({where:{id:userId},select:{displayName:true}});origin={...origin,performedBy:"COOPERATIVE",registeredByUserId:userId,registeredByName:actor.displayName,...(input.fieldMaterials?{fieldRegistration:true}: {})};}
+      if(input.registrationContext){
+        const h=input.registrationContext;
+        const candidates=await historicalDuplicates(tx,ctx.cooperativeId!,input,origin.name||'');
+        if(candidates.length&&!h.duplicateJustification)throw new CollectionDomainError("Há uma coleta com mesma origem, data e quantidades. Confira antes de registrar novamente.",{statusCode:409,code:"HISTORICAL_SIMILAR_FOUND",details:{candidates}});
+        origin={...origin,historical:true,entrySource:"HISTORICAL_PANEL",historicalCollectionDate:h.collectionDate,historicalCollectionTime:h.collectionTime,historicalReceivedDate:h.receivedDate,historicalReference:h.reference,historicalReason:h.reason,historicalStorageLocation:h.storageLocation,historicalDuplicateJustification:h.duplicateJustification,historicalSimilarCollections:candidates.map(v=>v.id)};
+      }
       if(input.delivererId){const person=await tx.intakeDeliverer.findFirst({where:{id:input.delivererId,cooperativeId:ctx.cooperativeId}});if(!person)throw new CollectionDomainError("Entregador não encontrado nesta cooperativa.",{statusCode:404,code:"DELIVERER_NOT_FOUND"});if(input.delivererVersion!==undefined&&person.version!==input.delivererVersion)throw new CollectionDomainError("O cadastro do entregador mudou. Selecione novamente antes de registrar a entrega.",{statusCode:409,code:"DELIVERER_VERSION"});origin={...origin,name:person.name,document:person.cpf||undefined,phone:person.phone||undefined};}
       let route:any=null;
       if(input.routeId){route=await tx.route.findFirst({where:{id:input.routeId,cooperativeId:ctx.cooperativeId,status:{in:["SCHEDULED","IN_PROGRESS"]}}});if(!route)throw new CollectionDomainError("Rota não disponível.",{statusCode:404,code:"INTAKE_ROUTE"});}
@@ -416,7 +423,7 @@ export class CollectionService {
       const c=await tx.collection.create({data:{cooperativeId:ctx.cooperativeId,intakeKind:input.kind,generatorId:input.generatorId||null,intakeDelivererId:input.delivererId||null,intakeOrigin:origin,intakeOperationId:input.operationId,intakeHash:hash,notes:input.notes||null,
         collectorId:direct?null:collectorId,driverId:direct?null:driverId,vehicleId:direct?null:vehicleId,routeId:direct?null:route?.id||null,
         routePoint:{kind:"ADDRESS",key:input.operationId,name:origin.name|| (direct?"Entrega avulsa":"Coleta em endereço avulso"),address:origin.address||(direct?"Entrega na sede da cooperativa":"Endereço não informado"),latitude:origin.latitude??null,longitude:origin.longitude??null},
-        status:direct?"RECEIVED":input.performedByCooperative?"COLLECTED":"PENDING",fieldCompletedByUserId:input.performedByCooperative?userId:null,collectedAt:input.performedByCooperative?fieldDate:null,receivedAt:direct?now:null,receivedByUserId:direct?userId:null}});
+        status:direct?"RECEIVED":input.performedByCooperative?"COLLECTED":"PENDING",fieldCompletedByUserId:input.performedByCooperative&&!input.registrationContext?userId:null,collectedAt:input.performedByCooperative?fieldDate:null,receivedAt:direct?now:null,receivedByUserId:direct?userId:null}});
       if(fieldMaterials.length){
         const actor=await tx.user.findUniqueOrThrow({where:{id:userId},select:{displayName:true}});
         await this.createCollectedMaterials(tx,c,fieldMaterials,userId,actor.displayName,fieldDate);
