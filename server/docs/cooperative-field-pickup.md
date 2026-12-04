@@ -34,8 +34,15 @@ Para pesagem pendente: receber/conferir/encaminhar pela sede. Para bag: abrir Tr
 
 ## Validação e publicação
 
-Sem nova migração. Publicar API, app web e painel React/Vite, nessa ordem. `npm run check` na raiz/server; `npm run build` no server/painel; `npm run export:web` na raiz.
+Aplicar a migração `20261204130000_field_stock_movement_kinds` com `npm run prisma:deploy` antes de reiniciar a API. Ela atualiza a restrição SQL das movimentações para aceitar FIELD_IN, SORTING_IN e SORTING_REVERSAL e preserva os tipos anteriores e as proteções de quantidade/destinatário. Publicar API e app web; o painel permanece compatível. `npm run check` na raiz/server; `npm run build` no server/painel; `npm run export:web` na raiz.
 
 Na pasta server: `KATUA_VALIDATION_TOOLS=/pasta/das/ferramentas node tests/cooperative-intakes/run.mjs`. Ferramentas: pacote com PGlite, pglite-socket, Playwright e @sparticuz/chromium. API + app compilado: adicionar `KATUA_FIELD_PICKUP_BROWSER=/caminho/KatuApp/server/tests/cooperative-intakes/field-pickup.browser.mjs`. Painel + API: em execução separada, adicionar `KATUA_PANEL_CONTINUATION_BROWSER=/caminho/Katua_Web/frontend/tests/cooperative-field-panel.browser.mjs`. Compatibilidade visual: tests/cooperative-intakes/browser.mjs com KATUA_PANEL_DIST apontando para o build local do painel. Os testes usam banco descartável.
 
 Cobertura: conclusão atômica/estoque/litros/kg/auditoria/Analytics, autorização/escopo, catálogo/unidade/quantidade inválidos, rollback após lote parcial, reenvio idêntico e concorrente/recarga, três condições do material, vínculo com bag, origem, visualização móvel/desktop e ausência de novas tarefas de chegada/conferência para coletas concluídas.
+
+
+### Correção da incompatibilidade com banco migrado
+
+A exportação Prisma do esquema não contém os CHECKs definidos manualmente em migrações. A versão inicial dos testes, baseada nessa exportação, não reproduziu WasteStockMovement_kind_check, que bloqueava FIELD_IN em bancos migrados. O runner agora instala os CHECKs originais, comprova a rejeição antes da correção e aplica a nova migração antes dos testes completos. Também verifica a rejeição de tipo desconhecido, quantidade zero e venda sem destinatário após a migração.
+
+Erros 5xx agora registram código Prisma, identificação da requisição/operação e nome conhecido de restrição, sem registrar o corpo da coleta nem dados pessoais. A tela distingue erro HTTP do servidor de interrupção da conexão, mantendo o mesmo protocolo nos dois casos. O operador deve aplicar a migração e reenviar o protocolo existente; não precisa registrar outra coleta igual.

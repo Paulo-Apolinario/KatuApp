@@ -20,6 +20,11 @@ export async function fieldCompletionTests(app:any){
   const lots=await prisma.wasteStockLot.findMany({where:{originCollectionId:c.id}});assert.equal(lots.length,2);
   const movements=await prisma.wasteStockMovement.findMany({where:{lotId:{in:lots.map(l=>l.id)}}});assert.equal(movements.length,2);assert(movements.every(m=>m.kind==='FIELD_IN'&&m.actorUserId==='a'&&Number((m.before as any).availableQuantity)===0&&Number((m.after as any).availableQuantity)===Number(m.quantity)));
   assert.equal(Number(lots.find(l=>l.unit==='LITER')?.availableQuantity),7.5);
+  const fieldMovement=movements[0];
+  await assert.rejects(prisma.wasteStockMovement.create({data:{cooperativeId:'coop-a',lotId:fieldMovement.lotId,operationId:randomUUID(),operationHash:'invalid-kind-check',kind:'UNKNOWN_KIND',quantity:1,unit:fieldMovement.unit,actorUserId:'a',before:{},after:{}}}));
+  await assert.rejects(prisma.wasteStockMovement.create({data:{cooperativeId:'coop-a',lotId:fieldMovement.lotId,operationId:randomUUID(),operationHash:'zero-quantity-check',kind:'FIELD_IN',quantity:0,unit:fieldMovement.unit,actorUserId:'a',before:{},after:{}}}));
+  await assert.rejects(prisma.wasteStockMovement.create({data:{cooperativeId:'coop-a',lotId:fieldMovement.lotId,operationId:randomUUID(),operationHash:'recipient-check',kind:'SALE',quantity:1,unit:fieldMovement.unit,actorUserId:'a',before:{},after:{}}}));
+  assert.equal(await prisma.wasteStockMovement.count({where:{lotId:{in:lots.map(l=>l.id)}}}),2);
   assert(lots.every(l=>l.origin==='COOPERATIVE_FIELD_APP'&&l.createdByUserId==='a'&&l.status==='AVAILABLE'));
   const entries=await prisma.collectionWasteEntry.findMany({where:{collectionId:c.id},include:{destinations:{include:{auditEvents:true}}}});
   assert(entries.every(e=>Number(e.remainingQuantity)===0&&e.status==='ADDED_TO_STOCK'&&e.destinations.length===1&&e.destinations[0].auditEvents.length===1));
