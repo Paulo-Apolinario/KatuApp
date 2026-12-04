@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../src/lib/prisma";
@@ -42,7 +43,7 @@ async function main() {
     assert.equal((await call("POST", "/material-intakes", pickupBody, 201)).collection.id, pickup.id);
     await call("POST", "/material-intakes", { ...pickupBody, operationId: randomUUID(), collectorId: "collector" }, 400);
     await call("POST", "/material-intakes", { ...direct, operationId: randomUUID(), performedByCooperative: true }, 400);
-    await call("POST", "/material-intakes", { ...pickupBody, operationId: randomUUID(), origin: {} }, 400);
+    assert.equal((await call("POST", "/material-intakes", { ...pickupBody, operationId: randomUUID(), origin: {} }, 201)).collection.intakeOrigin.address,"Rua da Origem, 123");
     await call("POST", `/material-intakes/${pickup.id}/weigh`, { operationId: randomUUID(), materials: [{ wasteTypeId: "paper", quantity: 30, unit: "KG" }] }, 409);
     await call("POST", `/material-intakes/${pickup.id}/arrive`, {}, 404, "b");
     assert.equal((await call("POST", `/material-intakes/${pickup.id}/arrive`, {})).collection.status, "RECEIVED");
@@ -77,6 +78,22 @@ async function main() {
     await call("POST", "/material-intakes", { ...withCatalog, catalogMaterialIds: ["paper"] }, 409);
     for (const ids of [["foreign"], ["inactive"], ["missing"], ["paper", "paper"], Array.from({length:101}, (_,i)=>"material-"+i)])
       await call("POST", "/material-intakes", { ...withCatalog, operationId: randomUUID(), catalogMaterialIds: ids }, 400);
+    const fieldBody={operationId:randomUUID(),kind:"PICKUP",performedByCooperative:true,generatorId:"gen-a",collectedAt:new Date(Date.now()-3600000).toISOString(),origin:{team:"Equipe da cooperativa",description:"Coleta em campo"},fieldMaterials:[{wasteTypeId:"paper",quantity:10.125},{wasteTypeId:"oil"}]};
+    const totalBefore=Number((await prisma.generator.findUniqueOrThrow({where:{id:"gen-a"}})).totalKg);
+    const field=(await call("POST","/material-intakes",fieldBody,201)).collection;
+    assert.equal(field.status,"COLLECTED");assert.equal(field.quantityReviewVersion,0);assert.equal(field.receivedAt,null);assert.equal(field.collectorId,null);assert.equal(field.collectedAt,fieldBody.collectedAt);assert.equal(field.intakeOrigin.registeredByName,"a");
+    assert.equal(field.collectionMaterials.length,2);assert.equal(Number(field.collectionMaterials.find((m:any)=>m.wasteTypeId==="oil").quantity),0);assert.equal(field.collectionMaterials.find((m:any)=>m.wasteTypeId==="oil").reportedQuantity,null);assert.equal(Number(field.totalWeightKg),10.125);
+    await call("POST","/material-intakes",fieldBody,201);assert.equal(Number((await prisma.generator.findUniqueOrThrow({where:{id:"gen-a"}})).totalKg),totalBefore+10.125);
+    assert.equal(await prisma.extraCollectionOrder.count(),0);assert.equal(await prisma.schedule.count(),0);assert.equal(await prisma.wasteStockLot.count(),0);
+    await call("POST","/material-intakes",{...fieldBody,collectedAt:new Date(Date.now()-7200000).toISOString()},409);
+    for(const fields of [{performedByCooperative:false},{fieldMaterials:[{wasteTypeId:"foreign",quantity:1}]},{fieldMaterials:[{wasteTypeId:"inactive",quantity:1}]},{fieldMaterials:[{wasteTypeId:"paper",quantity:0}]},{fieldMaterials:[{wasteTypeId:"paper",quantity:1.0001}]},{fieldMaterials:[{wasteTypeId:"paper"},{wasteTypeId:"paper"}]},{collectedAt:new Date(Date.now()+3600000).toISOString()}])await call("POST","/material-intakes",{...fieldBody,...fields,operationId:randomUUID()},400);
+    await call("POST","/material-intakes",{...fieldBody,operationId:randomUUID()},403,"cat");
+    await call("POST",`/material-intakes/${field.id}/arrive`,{});await call("POST",`/material-intakes/${field.id}/arrive`,{});
+    const items=field.collectionMaterials.map((m:any)=>({materialId:m.id,quantity:m.wasteTypeId==="oil"?8:10.125}));await call("POST",`/collections/${field.id}/review-quantities`,{expectedVersion:0,items});
+    assert.equal(Number((await prisma.generator.findUniqueOrThrow({where:{id:"gen-a"}})).totalKg),totalBefore+10.125);assert.equal((await prisma.collection.findUniqueOrThrow({where:{id:field.id}})).quantityReviewVersion,1);assert.equal(await prisma.collectionWasteEntry.count({where:{collectionId:field.id}}),2);
+    const ownHistory=await call("GET","/material-intakes?performedByCooperative=true");assert(ownHistory.items.every((v:any)=>v.intakeOrigin.performedBy==="COOPERATIVE"));
+    assert.equal((await call("GET","/material-intakes?performedByCooperative=true",undefined,200,"b")).items.length,0);
+    console.log("PASS: direct field registration, dated collection, optional quantities, liters separated, no approval/order/stock, duplicate protection, own scope and receipt/review integration");
     await prisma.wasteStockItem.update({ where: { id: "paper" }, data: { name: "Papelão atualizado", isActive: false } });
     // Replays preserve the recorded snapshot even after the catalog changes.
     assert.equal((await call("POST", "/material-intakes", withCatalog, 201)).collection.intakeOrigin.catalogMaterials[0].name, "Papelão");
@@ -96,6 +113,17 @@ async function main() {
     const conflicts = await prisma.$queryRaw<any[]>(Prisma.sql`${relations("coop-a", q, new Date())} SELECT bucket FROM operations WHERE id=${anonymous.id}`);
     assert.equal(conflicts[0].bucket, "CONFLICT");
     console.log("PASS: generator delivery, tenant isolation, permissions, avulso compatibility, cooperative pickup, arrival, idempotency, kg/liters, history and analytics");
+    if(process.env.KATUA_FIELD_PICKUP_BROWSER){
+      await prisma.user.create({data:{id:"ui",email:"ui@qa.invalid",passwordHash:"unused",displayName:"Cooperativa em campo QA",role:"COOPERATIVE"}});
+      await prisma.cooperative.create({data:{id:"coop-ui",userId:"ui",name:"Cooperativa em campo QA"}});
+      await prisma.generator.create({data:{id:"gen-ui",cooperativeId:"coop-ui",name:"Gerador em campo QA",type:"SMALL",address:"Rua da Coleta, 123"}});
+      for(const [id,name,unit] of [["paper-ui","Papelão em campo","KG"],["oil-ui","Óleo em campo","LITER"]] as const)await prisma.wasteStockItem.create({data:{id,cooperativeId:"coop-ui",name,category:"Teste",unit,defaultUnit:unit}});
+      await app.listen({host:"127.0.0.1",port:3351});
+      const token=app.jwt.sign({sub:"ui",role:"COOPERATIVE",authVersion:0});
+      const child=spawn(process.execPath,[process.env.KATUA_FIELD_PICKUP_BROWSER],{stdio:"inherit",env:{...process.env,FIELD_PICKUP_UI_TOKEN:token}});
+      assert.equal(await new Promise(resolve=>child.once("exit",resolve)),0);
+      assert.equal(await prisma.collection.count({where:{cooperativeId:"coop-ui"}}),2);assert.equal(await prisma.extraCollectionOrder.count({where:{cooperativeId:"coop-ui"}}),0);assert.equal(await prisma.wasteStockLot.count({where:{cooperativeId:"coop-ui"}}),0);
+    }
   } finally { await app.close(); await prisma.$disconnect(); }
 }
 main().catch(e => { console.error(e); process.exitCode = 1; });

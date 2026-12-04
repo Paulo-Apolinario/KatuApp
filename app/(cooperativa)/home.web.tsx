@@ -11,8 +11,8 @@ import {
 } from "@/src/components/cooperative/FieldUI";
 const actions = [
   [
-    "Coleta pela cooperativa",
-    "Registrar uma coleta já efetuada pela cooperativa",
+    "Registrar coleta em campo",
+    "Registro direto, sem aprovação de ordem extra",
     "checkmark-circle-outline",
     "coleta-cooperativa",
   ],

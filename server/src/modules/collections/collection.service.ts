@@ -386,16 +386,23 @@ export class CollectionService {
         origin={...origin,name:generator.name,document:generator.documentNumber||undefined,phone:generator.phone||undefined,
           address:input.origin.address||generator.address||[generator.street,generator.number,generator.neighborhood,generator.city,generator.state].filter(Boolean).join(', ')};
       }
-      if(input.catalogMaterialIds?.length){
-        const catalog=await tx.wasteStockItem.findMany({where:{id:{in:input.catalogMaterialIds},cooperativeId:ctx.cooperativeId,isActive:true,status:"ACTIVE"},select:{id:true,name:true,category:true,defaultUnit:true}});
-        if(catalog.length!==input.catalogMaterialIds.length)throw new CollectionDomainError("Um dos materiais não está disponível no catálogo desta cooperativa. Revise a seleção ou informe somente a descrição.",{statusCode:400,code:"INTAKE_CATALOG_UNAVAILABLE"});
+      if(input.collectedAt&&(!Number.isFinite(Date.parse(input.collectedAt))||Date.parse(input.collectedAt)>Date.now()+5*60000))throw new CollectionDomainError("A data da coleta não pode estar no futuro.",{statusCode:400,code:"INTAKE_DATE"});
+      const catalogIds=[...new Set<string>([...(input.catalogMaterialIds||[]),...(input.fieldMaterials||[]).map((m:any)=>m.wasteTypeId)])];
+      let fieldMaterials:NormalizedCollectionMaterial[]=[];
+      if(catalogIds.length){
+        const catalog=await tx.wasteStockItem.findMany({where:{id:{in:catalogIds},cooperativeId:ctx.cooperativeId,isActive:true,status:"ACTIVE"},select:{id:true,name:true,category:true,defaultUnit:true}});
+        if(catalog.length!==catalogIds.length)throw new CollectionDomainError("Um dos materiais não está disponível no catálogo desta cooperativa. Revise a seleção ou informe somente a descrição.",{statusCode:400,code:"INTAKE_CATALOG_UNAVAILABLE"});
         // Identification from the field is a snapshot, never a confirmed weight or stock entry.
-        origin={...origin,catalogMaterials:input.catalogMaterialIds.map((id:string)=>{
+        origin={...origin,catalogMaterials:catalogIds.map((id:string)=>{
           const item=catalog.find(v=>v.id===id)!;
           return {wasteTypeId:item.id,name:item.name,category:item.category,unit:item.defaultUnit};
         })};
       }
-      if(input.performedByCooperative)origin={...origin,performedBy:"COOPERATIVE",registeredByUserId:userId};
+      if(input.fieldMaterials?.length){
+        const prepared=await this.normalizeMaterials(tx,ctx.cooperativeId!,input.fieldMaterials.map((m:any)=>({wasteTypeId:m.wasteTypeId,quantity:m.quantity??1})));
+        fieldMaterials=prepared.map((m,index)=>input.fieldMaterials[index].quantity==null?{...m,quantity:0,quantityKg:0,quantityPending:true,notes:"Quantidade a conferir na cooperativa."}:m);
+      }
+      if(input.performedByCooperative){const actor=await tx.user.findUniqueOrThrow({where:{id:userId},select:{displayName:true}});origin={...origin,performedBy:"COOPERATIVE",registeredByUserId:userId,registeredByName:actor.displayName,...(input.fieldMaterials?{fieldRegistration:true}: {})};}
       if(input.delivererId){const person=await tx.intakeDeliverer.findFirst({where:{id:input.delivererId,cooperativeId:ctx.cooperativeId}});if(!person)throw new CollectionDomainError("Entregador não encontrado nesta cooperativa.",{statusCode:404,code:"DELIVERER_NOT_FOUND"});if(input.delivererVersion!==undefined&&person.version!==input.delivererVersion)throw new CollectionDomainError("O cadastro do entregador mudou. Selecione novamente antes de registrar a entrega.",{statusCode:409,code:"DELIVERER_VERSION"});origin={...origin,name:person.name,document:person.cpf||undefined,phone:person.phone||undefined};}
       let route:any=null;
       if(input.routeId){route=await tx.route.findFirst({where:{id:input.routeId,cooperativeId:ctx.cooperativeId,status:{in:["SCHEDULED","IN_PROGRESS"]}}});if(!route)throw new CollectionDomainError("Rota não disponível.",{statusCode:404,code:"INTAKE_ROUTE"});}
@@ -403,14 +410,22 @@ export class CollectionService {
       const driverId=route?route.driverId:input.driverId||null,vehicleId=route?route.vehicleId:input.vehicleId||null,collectorId=route?input.collectorId||route.collectorIds[0]||null:input.collectorId||null;
       for(const [table,id] of [["driver",driverId],["vehicle",vehicleId],["collector",collectorId]] as const)if(id&&!(await (tx[table] as any).findFirst({where:{id,cooperativeId:ctx.cooperativeId,...(table==="vehicle"?{status:"ACTIVE"}:{status:{not:"INACTIVE"}})}})))throw new CollectionDomainError("Colaborador ou veículo indisponível para esta cooperativa.",{statusCode:403,code:"INTAKE_SCOPE"});
       if(vehicleId&&driverId){const assigned=await tx.vehicle.findUniqueOrThrow({where:{id:vehicleId},select:{driverId:true}});if(assigned.driverId&&assigned.driverId!==driverId)throw new CollectionDomainError("O veículo está vinculado a outro motorista.",{statusCode:400,code:"INTAKE_VEHICLE_DRIVER"});}
-      const direct=input.kind==="DIRECT",now=new Date();
+      const direct=input.kind==="DIRECT",now=new Date(),fieldDate=input.collectedAt?new Date(input.collectedAt):now;
       const c=await tx.collection.create({data:{cooperativeId:ctx.cooperativeId,intakeKind:input.kind,generatorId:input.generatorId||null,intakeDelivererId:input.delivererId||null,intakeOrigin:origin,intakeOperationId:input.operationId,intakeHash:hash,notes:input.notes||null,
         collectorId:direct?null:collectorId,driverId:direct?null:driverId,vehicleId:direct?null:vehicleId,routeId:direct?null:route?.id||null,
-        routePoint:{kind:"ADDRESS",key:input.operationId,name:origin.name|| (direct?"Entrega avulsa":"Coleta em endereço avulso"),address:origin.address||"Entrega na sede da cooperativa",latitude:input.origin.latitude??null,longitude:input.origin.longitude??null},
-        status:direct?"RECEIVED":input.performedByCooperative?"COLLECTED":"PENDING",collectedAt:input.performedByCooperative?now:null,receivedAt:direct?now:null,receivedByUserId:direct?userId:null}});
+        routePoint:{kind:"ADDRESS",key:input.operationId,name:origin.name|| (direct?"Entrega avulsa":"Coleta em endereço avulso"),address:origin.address||(direct?"Entrega na sede da cooperativa":"Endereço não informado"),latitude:origin.latitude??null,longitude:origin.longitude??null},
+        status:direct?"RECEIVED":input.performedByCooperative?"COLLECTED":"PENDING",collectedAt:input.performedByCooperative?fieldDate:null,receivedAt:direct?now:null,receivedByUserId:direct?userId:null}});
+      if(fieldMaterials.length){
+        const actor=await tx.user.findUniqueOrThrow({where:{id:userId},select:{displayName:true}});
+        await this.createCollectedMaterials(tx,c,fieldMaterials,userId,actor.displayName,fieldDate);
+        await tx.collectionWasteEntry.updateMany({where:{collectionId:c.id},data:{origin:"COOPERATIVE_PICKUP_FIELD"}});
+        const total=Math.round(fieldMaterials.reduce((sum,m)=>sum+m.quantityKg,0)*1000)/1000;
+        await tx.collection.update({where:{id:c.id},data:{materials:fieldMaterials as any,totalWeightKg:total,reportedTotalWeightKg:total}});
+        if(c.generatorId&&total>0)await tx.generator.update({where:{id:c.generatorId},data:{totalKg:{increment:total}}});
+      }
       if(!direct&&route?.teamId)await snapshotCollectionTeam(tx,c.id,ctx.cooperativeId!,route.teamId,route.collectorIds);
       if(!direct&&route)await tx.route.update({where:{id:route.id},data:{collectionOrder:{push:c.id},revision:{increment:1}}});
-      return c;
+      return tx.collection.findUniqueOrThrow({where:{id:c.id},include:{collectionMaterials:true}});
     });
   }
   async arriveIntake(userId:string,role:string,id:string){

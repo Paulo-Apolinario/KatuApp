@@ -3,169 +3,47 @@ import { Text, View } from "react-native";
 import * as Crypto from "expo-crypto";
 import { useAuth } from "@/src/contexts/AuthContext";
 import { api, ApiHttpError } from "@/src/services/api";
-import { fieldService, FieldItem, fieldAddress, fieldDate, fieldLabels } from "@/src/services/cooperativeFieldService";
+import { fieldService, FieldItem, fieldAddress, fieldDate, fieldLabels, fieldQuantity } from "@/src/services/cooperativeFieldService";
 import { FieldPage, FieldInput, FieldButton, Pager, ui } from "@/src/components/cooperative/FieldUI";
 
-type CatalogMaterial = { id: string; name: string; category: string; defaultUnit: string };
-type CatalogPage = { items: CatalogMaterial[]; pagination: { page: number; total: number; totalPages: number } };
-type Intake = { id: string; status: string; generatorId?: string; intakeKind: string; createdAt: string; intakeOrigin?: { name?: string; performedBy?: string; description?: string; catalogMaterials?: { wasteTypeId: string; name: string }[] } };
-export default function CooperativePickup() {
-  const { user } = useAuth();
-  return user?.id ? <PickupForm key={user.id} owner={user.id} /> : null;
-}
-function PickupForm({ owner }: { owner: string }) {
-  const [mode, setMode] = useState<"GENERATOR" | "OTHER">("GENERATOR");
-  const [q, setQ] = useState("");
-  const [page, setPage] = useState(1);
-  const [directory, setDirectory] = useState<Awaited<ReturnType<typeof fieldService.list>> | null>(null);
-  const [selected, setSelected] = useState<FieldItem | null>(null);
-  const [name, setName] = useState("");
-  const [address, setAddress] = useState("");
-  const [description, setDescription] = useState("");
-  const [catalogOpen, setCatalogOpen] = useState(false);
-  const [catalogQuery, setCatalogQuery] = useState("");
-  const [catalogPage, setCatalogPage] = useState(1);
-  const [catalog, setCatalog] = useState<CatalogPage | null>(null);
-  const [catalogLoading, setCatalogLoading] = useState(false);
-  const [catalogError, setCatalogError] = useState("");
-  const [catalogRevision, setCatalogRevision] = useState(0);
-  const [materials, setMaterials] = useState<CatalogMaterial[]>([]);
-  const [notes, setNotes] = useState("");
-  const [error, setError] = useState("");
-  const [searchError, setSearchError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [uncertain, setUncertain] = useState(false);
-  const [confirmed, setConfirmed] = useState<Intake | null>(null);
-  const [recent, setRecent] = useState<Intake[]>([]);
-  const [historyError, setHistoryError] = useState("");
-  const guard = useRef(false);
-  const pending = useRef<{ operationId: string; [key: string]: unknown } | null>(null);
-  useEffect(() => {
-    let alive = true;
-    if (mode !== "GENERATOR") return;
-    setLoading(true);
-    const timer = setTimeout(() => {
-      fieldService.list("generators", q, page).then(data => {
-        if (alive) { setDirectory(data); setSearchError(""); }
-      }).catch(e => { if (alive) { setSearchError(e.message); setDirectory(null); } })
-        .finally(() => { if (alive) setLoading(false); });
-    }, 250);
-    return () => { alive = false; clearTimeout(timer); };
-  }, [mode, q, page]);
-  useEffect(() => {
-    let alive = true;
-    if (!catalogOpen) return;
-    setCatalogLoading(true);
-    const timer = setTimeout(() => {
-      api.get<CatalogPage>("/waste-workspace/catalog?" + new URLSearchParams({ q: catalogQuery, page: String(catalogPage), limit: "20" }), true)
-        .then(data => { if (alive) { setCatalog(data); setCatalogError(""); } })
-        .catch(e => { if (alive) { setCatalogError(e.message); setCatalog(null); } })
-        .finally(() => { if (alive) setCatalogLoading(false); });
-    }, 250);
-    return () => { alive = false; clearTimeout(timer); };
-  }, [catalogOpen, catalogQuery, catalogPage, catalogRevision]);
-  async function history() {
-    try {
-      const data = await api.get<{ items: Intake[] }>("/material-intakes", true);
-      setRecent(data.items); setHistoryError("");
-    } catch (e: any) { setHistoryError(e.message); }
-  }
-  useEffect(() => { void history(); }, []);
-  async function save() {
-    if (guard.current) return;
-    if (!pending.current && ((mode === "GENERATOR" && !selected) || address.trim().length < 5)) {
-      setError("Selecione o gerador, quando cadastrado, e informe o endereço da retirada."); return;
-    }
-    guard.current = true; setBusy(true); setError("");
-    pending.current ||= {
-      operationId: Crypto.randomUUID(), kind: "PICKUP", performedByCooperative: true,
-      ...(mode === "GENERATOR" && selected ? { generatorId: selected.id } : {}),
-      origin: { name: mode === "GENERATOR" ? selected?.name || "" : name.trim(), address: address.trim(), description: description.trim() },
-      ...(materials.length ? { catalogMaterialIds: materials.map(m => m.id) } : {}),
-      notes: notes.trim(),
-    };
-    try {
-      const result = await api.post<{ collection: Intake }>("/material-intakes", pending.current, true, owner);
-      if (!result.collection?.id) throw Error("Não foi possível confirmar o registro.");
-      setConfirmed(result.collection); pending.current = null; setUncertain(false);
-      await history();
-    } catch (e: any) {
-      if (e instanceof ApiHttpError && e.status >= 400 && e.status < 500) {
-        pending.current = null; setUncertain(false); setError(e.message);
-      } else {
-        setUncertain(true);
-        setError("A confirmação não chegou. Verifique a conexão e reenvie o mesmo registro pelo botão abaixo; ele não será duplicado.");
-      }
-    } finally { guard.current = false; setBusy(false); }
-  }
-  const editable = !busy && !uncertain;
-  return <FieldPage title="Coleta efetuada pela cooperativa" subtitle="Registre uma retirada já realizada pela cooperativa, com ou sem gerador cadastrado.">
-    <View style={ui.card}>
-      <Text style={ui.muted}>A coleta ficará aguardando recebimento na sede. Pesagem e triagem continuam no painel. Este registro não atribui produção individual a um catador.</Text>
-      {confirmed ? <>
-        <Text accessibilityRole="alert" style={ui.heading}>Coleta registrada pela cooperativa</Text>
-        <Text>Protocolo: {confirmed.id}</Text>
-        <Text>Situação: aguardando recebimento na cooperativa.</Text>
-        <FieldButton label="Registrar outra coleta" onPress={() => { setConfirmed(null); setSelected(null); setAddress(""); setName(""); setDescription(""); setNotes(""); setMaterials([]); setCatalogOpen(false); setCatalogQuery(""); setCatalogPage(1); }} />
-      </> : <>
-        <Text style={ui.heading}>De onde veio o material?</Text>
-        <View style={ui.row}>
-          <FieldButton label="Gerador cadastrado" secondary={mode !== "GENERATOR"} disabled={!editable} onPress={() => { setMode("GENERATOR"); setSelected(null); setAddress(""); setName(""); }} />
-          <FieldButton label="Pessoa ou local sem cadastro" secondary={mode !== "OTHER"} disabled={!editable} onPress={() => { setMode("OTHER"); setSelected(null); setAddress(""); setName(""); }} />
-        </View>
-        {mode === "GENERATOR" ? <>
-          <FieldInput label="Buscar gerador por nome ou local" value={q} editable={editable} onChangeText={v => { setQ(v); setPage(1); }} />
-          {selected && <Text style={ui.heading}>Selecionado: {selected.name}</Text>}
-          {loading && <Text>Buscando geradores...</Text>}
-          {!!searchError && <Text accessibilityRole="alert">{searchError}</Text>}
-          {!loading && !searchError && directory?.items.length === 0 && <Text>Nenhum gerador encontrado.</Text>}
-          {!loading && !searchError && directory?.items.map(g => <FieldButton key={g.id} secondary={selected?.id !== g.id} label={[g.name, g.companyName, g.neighborhood].filter(Boolean).join(" · ")} disabled={!editable} onPress={() => { setSelected(g); const a = fieldAddress(g); setAddress(a === "Endereço não informado" ? "" : a); }} />)}
-          {editable && !loading && !searchError && <Pager pagination={directory?.pagination} onPage={setPage} />}
-        </> : <FieldInput label="Pessoa ou local (opcional)" value={name} maxLength={150} editable={editable} onChangeText={setName} />}
-        <FieldInput label="Endereço onde a coleta foi efetuada *" value={address} maxLength={500} editable={editable} onChangeText={setAddress} />
-        <Text style={ui.heading}>Materiais da coleta (opcional)</Text>
-        <Text style={ui.muted}>Selecione materiais do catálogo, escreva uma breve descrição ou use as duas opções. As quantidades serão conferidas na cooperativa.</Text>
-        {materials.map(m => <View key={m.id} style={ui.card}>
-          <Text style={ui.heading}>{m.name}</Text>
-          <Text style={ui.muted}>{m.category}</Text>
-          <FieldButton secondary label={`Remover ${m.name}`} disabled={!editable} onPress={() => setMaterials(items => items.filter(item => item.id !== m.id))} />
-        </View>)}
-        <FieldButton secondary label={catalogOpen ? "Fechar catálogo da cooperativa" : "Selecionar materiais do catálogo"} disabled={!editable} onPress={() => setCatalogOpen(v => !v)} />
-        {catalogOpen && <View style={ui.card}>
-          <FieldInput label="Buscar material no catálogo" value={catalogQuery} maxLength={150} editable={editable} onChangeText={value => { setCatalogQuery(value); setCatalogPage(1); }} />
-          {catalogLoading && <Text>Carregando catálogo...</Text>}
-          {!!catalogError && <>
-            <Text accessibilityRole="alert">{catalogError} Você pode continuar usando a descrição dos materiais.</Text>
-            <FieldButton secondary label="Tentar carregar catálogo novamente" disabled={!editable || catalogLoading} onPress={() => setCatalogRevision(v => v + 1)} />
-          </>}
-          {!catalogLoading && !catalogError && catalog?.items.length === 0 && <Text>Nenhum material encontrado. Você pode usar a descrição abaixo.</Text>}
-          {!catalogLoading && !catalogError && catalog?.items.map(m => <View key={m.id}>
-            <Text style={ui.muted}>{m.category}</Text>
-            <FieldButton label={`${materials.some(item => item.id === m.id) ? "Selecionado" : "Adicionar"}: ${m.name}`} secondary disabled={!editable || materials.some(item => item.id === m.id) || materials.length >= 100} onPress={() => setMaterials(items => items.some(item => item.id === m.id) ? items : [...items, m])} />
-          </View>)}
-          {materials.length >= 100 && <Text>Limite de 100 materiais por registro.</Text>}
-          {editable && !catalogLoading && !catalogError && <Pager pagination={catalog ? { ...catalog.pagination, totalPages: Math.max(1, catalog.pagination.totalPages) } : undefined} onPage={setCatalogPage} />}
-        </View>}
-        <FieldInput label="Descrição dos materiais (opcional)" value={description} maxLength={1500} editable={editable} onChangeText={setDescription} multiline />
-        <FieldInput label="Observações (opcional)" value={notes} maxLength={3000} editable={editable} onChangeText={setNotes} multiline />
-        {!!error && <Text accessibilityRole="alert">{error}</Text>}
-        <FieldButton label={uncertain ? "Reenviar o mesmo registro" : "Registrar coleta efetuada"} busy={busy} disabled={!uncertain && ((mode === "GENERATOR" && !selected) || address.trim().length < 5)} onPress={() => void save()} />
-      </>}
-    </View>
-    <View style={ui.card}>
-      <Text style={ui.heading}>Últimas entradas e coletas da cooperativa</Text>
-      <FieldButton label="Atualizar registros" secondary onPress={() => void history()} />
-      {!!historyError && <Text accessibilityRole="alert">{historyError}</Text>}
-      {recent.map(c => <View key={c.id} style={ui.card}>
-        <Text style={ui.heading}>{c.intakeOrigin?.name || "Origem não identificada"}</Text>
-        <Text>{c.intakeOrigin?.performedBy === "COOPERATIVE" ? "Coleta efetuada pela cooperativa" : c.intakeKind === "DIRECT" ? "Entrega direta na cooperativa" : "Coleta em endereço avulso"}</Text>
-        <Text>{fieldLabels[c.status] || c.status} · {fieldDate(c.createdAt)}</Text>
-        {!!c.intakeOrigin?.catalogMaterials?.length && <Text>Materiais informados: {c.intakeOrigin.catalogMaterials.map(m => m.name).join(", ")}</Text>}
-        {!!c.intakeOrigin?.description && <Text>Descrição: {c.intakeOrigin.description}</Text>}
-        <Text style={ui.muted}>Protocolo: {c.id}</Text>
-      </View>)}
-      {!historyError && recent.length === 0 && <Text>Nenhum registro recente.</Text>}
-    </View>
-  </FieldPage>;
+type Material = { id:string; name:string; category:string; defaultUnit:string; quantity?:string };
+type Page<T> = {items:T[];pagination:{page:number;total:number;totalPages:number}};
+type Intake = {id:string;status:string;collectedAt?:string;createdAt:string;intakeOrigin?:{name?:string;description?:string;team?:string;catalogMaterials?:{name:string}[]};collectionMaterials?:{id:string;nameSnapshot:string;quantity:number;reportedQuantity:number|null;unit:string}[]};
+type Body = {operationId:string;kind:"PICKUP";performedByCooperative:true;generatorId?:string;collectedAt:string;origin:{name:string;address:string;description:string;team:string};catalogMaterialIds?:string[];fieldMaterials:{wasteTypeId:string;quantity?:number}[];notes:string};
+const localNow=()=>{const d=new Date();return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);};
+const numeric=(s:string)=>Number(s.trim().replace(",","."));
+export default function CooperativePickup(){const {user}=useAuth();return user?.id?<PickupForm key={user.id} owner={user.id}/>:null;}
+function PickupForm({owner}:{owner:string}){
+ const storageKey=`katua:cooperative-pickup:${owner}`;
+ const [mode,setMode]=useState<"GENERATOR"|"OTHER">("GENERATOR"),[q,setQ]=useState(""),[page,setPage]=useState(1),[directory,setDirectory]=useState<Page<FieldItem>|null>(null),[selected,setSelected]=useState<FieldItem|null>(null);
+ const [name,setName]=useState(""),[address,setAddress]=useState(""),[date,setDate]=useState(localNow),[team,setTeam]=useState(""),[description,setDescription]=useState(""),[notes,setNotes]=useState("");
+ const [materials,setMaterials]=useState<Material[]>([]),[catalogOpen,setCatalogOpen]=useState(false),[catalogQuery,setCatalogQuery]=useState(""),[catalogPage,setCatalogPage]=useState(1),[catalog,setCatalog]=useState<Page<Material>|null>(null),[catalogLoading,setCatalogLoading]=useState(false),[catalogError,setCatalogError]=useState(""),[catalogRevision,setCatalogRevision]=useState(0);
+ const [pending,setPending]=useState<Body|null>(()=>{try{const p=JSON.parse(sessionStorage.getItem(storageKey)||"null");return p?.kind==="PICKUP"&&p.performedByCooperative===true&&typeof p.operationId==="string"?p:null;}catch{return null;}});
+ const [review,setReview]=useState(false),[error,setError]=useState(""),[searchError,setSearchError]=useState(""),[loading,setLoading]=useState(false),[busy,setBusy]=useState(false),[confirmed,setConfirmed]=useState<Intake|null>(null);
+ const [recent,setRecent]=useState<Page<Intake>|null>(null),[historyPage,setHistoryPage]=useState(1),[historyRevision,setHistoryRevision]=useState(0),[historyLoading,setHistoryLoading]=useState(false),[historyError,setHistoryError]=useState(""),[arriving,setArriving]=useState<Intake|null>(null);
+ const guard=useRef(false),editable=!busy&&!pending;
+ useEffect(()=>{let alive=true;if(mode!=="GENERATOR")return;setLoading(true);setDirectory(null);const timer=setTimeout(()=>{fieldService.list("generators",q,page).then(d=>{if(alive){setDirectory(d);setSearchError("");}}).catch(e=>{if(alive)setSearchError(e.message);}).finally(()=>{if(alive)setLoading(false);});},250);return()=>{alive=false;clearTimeout(timer);};},[mode,q,page]);
+ useEffect(()=>{let alive=true;if(!catalogOpen)return;setCatalogLoading(true);setCatalog(null);const timer=setTimeout(()=>{api.get<Page<Material>>("/waste-workspace/catalog?"+new URLSearchParams({q:catalogQuery,page:String(catalogPage),limit:"20"}),true).then(d=>{if(alive){setCatalog(d);setCatalogError("");}}).catch(e=>{if(alive)setCatalogError(e.message);}).finally(()=>{if(alive)setCatalogLoading(false);});},250);return()=>{alive=false;clearTimeout(timer);};},[catalogOpen,catalogQuery,catalogPage,catalogRevision]);
+ useEffect(()=>{let alive=true;setHistoryLoading(true);api.get<Page<Intake>>("/material-intakes?"+new URLSearchParams({performedByCooperative:"true",page:String(historyPage)}),true).then(d=>{if(alive){setRecent(d);setHistoryError("");}}).catch(e=>{if(alive)setHistoryError(e.message);}).finally(()=>{if(alive)setHistoryLoading(false);});return()=>{alive=false;};},[historyPage,historyRevision]);
+ function validate(){if(mode==="GENERATOR"&&!selected)return "Selecione um gerador cadastrado ou escolha pessoa/local sem cadastro.";if(mode==="OTHER"&&address.trim().length<5)return "Informe o endereço da retirada, com pelo menos cinco caracteres.";if(!date||!Number.isFinite(new Date(date).getTime())||new Date(date).getTime()>Date.now()+300000)return "Confira a data da coleta. Ela não pode estar no futuro.";if(materials.some(m=>m.quantity?.trim()&&(!Number.isFinite(numeric(m.quantity))||numeric(m.quantity)<=0||numeric(m.quantity)>1e9||Math.abs(numeric(m.quantity)*1000-Math.round(numeric(m.quantity)*1000))>1e-6)))return "As quantidades devem ser positivas e ter até três casas decimais.";return "";}
+ function newBody():Body{return {operationId:Crypto.randomUUID(),kind:"PICKUP",performedByCooperative:true,...(mode==="GENERATOR"&&selected?{generatorId:selected.id}:{}),collectedAt:new Date(date).toISOString(),origin:{name:mode==="GENERATOR"?selected?.name||"":name.trim(),address:address.trim(),description:description.trim(),team:team.trim()},...(materials.length?{catalogMaterialIds:materials.map(m=>m.id)}:{}),fieldMaterials:materials.map(m=>({wasteTypeId:m.id,...(m.quantity?.trim()?{quantity:numeric(m.quantity)}:{})})),notes:notes.trim()};}
+ async function save(){if(guard.current)return;if(!pending){const invalid=validate();if(invalid){setError(invalid);return;}}guard.current=true;setBusy(true);setError("");let sent=false;try{const body=pending||newBody();sessionStorage.setItem(storageKey,JSON.stringify(body));setPending(body);sent=true;const result=await api.post<{collection:Intake}>("/material-intakes",body,true,owner);if(!result.collection?.id)throw Error("Confirmação incompleta.");sessionStorage.removeItem(storageKey);setPending(null);setConfirmed(result.collection);setReview(false);setHistoryPage(1);setHistoryRevision(v=>v+1);}catch(e:any){if(e instanceof ApiHttpError&&e.status>=400&&e.status<500){sessionStorage.removeItem(storageKey);setPending(null);setError(e.message);}else if(sent){setError("A confirmação não chegou. Reenvie o mesmo registro; o protocolo evita duplicação, inclusive após recarregar esta página.");}else setError("Não foi possível guardar o protocolo neste navegador. Libere o armazenamento e tente novamente.");}finally{guard.current=false;setBusy(false);}}
+ async function arrive(){if(!arriving||guard.current)return;guard.current=true;setBusy(true);setError("");try{const result=await api.post<{collection:Intake}>(`/material-intakes/${encodeURIComponent(arriving.id)}/arrive`,{},true,owner);if(confirmed?.id===result.collection.id)setConfirmed(result.collection);setArriving(null);setHistoryRevision(v=>v+1);}catch(e:any){setError(e.message||"Não foi possível confirmar a chegada. Atualize antes de tentar novamente.");}finally{guard.current=false;setBusy(false);}}
+ function clear(){setConfirmed(null);setReview(false);setSelected(null);setQ("");setPage(1);setAddress("");setName("");setDate(localNow());setTeam("");setDescription("");setNotes("");setMaterials([]);setCatalogOpen(false);setCatalogQuery("");setCatalogPage(1);setError("");}
+ return <FieldPage title="Registrar coleta em campo" subtitle="Coletas realizadas pela cooperativa entram diretamente no sistema, sem aprovação de ordem extra.">
+  <View style={ui.card}><Text style={ui.heading}>Coleta realizada → recebimento → conferência</Text><Text style={ui.muted}>Registre a retirada agora. Ao chegar à sede, confirme o recebimento pelo app. As quantidades de campo ainda precisam de conferência; este registro não cria lotes nem atribui produção individual a catadores.</Text></View>
+  {!!error&&<Text accessibilityRole="alert" style={{color:"#B42318"}}>{error}</Text>}
+  {arriving&&<View style={ui.card}><Text style={ui.heading}>Confirmar chegada do material?</Text><Text>{arriving.intakeOrigin?.name||"Coleta da cooperativa"} · {arriving.id}</Text><Text>Confirme somente quando o material estiver fisicamente na sede. A pesagem e a conferência continuam disponíveis no painel.</Text><FieldButton label="Confirmar recebimento na sede" busy={busy} onPress={()=>void arrive()}/><FieldButton secondary label="Voltar sem confirmar chegada" disabled={busy} onPress={()=>setArriving(null)}/></View>}
+  {confirmed?<View style={ui.card}><Text accessibilityRole="alert" style={ui.heading}>Coleta registrada pela cooperativa</Text><Text>Protocolo: {confirmed.id}</Text><Text>{fieldLabels[confirmed.status]||confirmed.status} · sem aprovação pendente no painel.</Text>{confirmed.status==="COLLECTED"&&<FieldButton secondary label="Material chegou à cooperativa" disabled={busy} onPress={()=>setArriving(confirmed)}/>}<FieldButton label="Registrar outra coleta" disabled={busy||!!arriving} onPress={clear}/></View>:(review||pending)?<View style={ui.card}><Text style={ui.heading}>3. Confira antes de registrar</Text><Text>{pending?pending.origin.name||"Origem selecionada no registro enviado":mode==="GENERATOR"?selected?.name:name||"Pessoa/local sem identificação"}</Text><Text>{pending?pending.origin.address:address||"Endereço do cadastro do gerador"}</Text><Text>Coleta em: {fieldDate(pending?.collectedAt||new Date(date).toISOString())}</Text>{!pending&&materials.map(m=><Text key={m.id}>{m.name}: {m.quantity?.trim()?fieldQuantity(numeric(m.quantity),m.defaultUnit):"quantidade a conferir"}</Text>)}{pending&&<Text>Há um protocolo aguardando confirmação: {pending.operationId}. O reenvio usa exatamente os dados enviados anteriormente.</Text>}<Text>{pending?.origin.description||description}</Text><FieldButton label={pending?"Reenviar o mesmo registro":"Registrar coleta efetuada"} busy={busy} onPress={()=>void save()}/>{!pending&&<FieldButton secondary label="Voltar à edição" disabled={busy} onPress={()=>setReview(false)}/>}</View>:<>
+   <View style={ui.card}><Text style={ui.heading}>1. Onde e quando foi a coleta?</Text><View style={ui.row}><FieldButton label="Gerador cadastrado" secondary={mode!=="GENERATOR"} disabled={!editable} onPress={()=>{setMode("GENERATOR");setSelected(null);setAddress("");setName("");setError("");}}/><FieldButton label="Pessoa ou local sem cadastro" secondary={mode!=="OTHER"} disabled={!editable} onPress={()=>{setMode("OTHER");setSelected(null);setAddress("");setName("");setError("");}}/></View>
+   {mode==="GENERATOR"?<><FieldInput label="Buscar gerador por nome ou local" value={q} editable={editable} onChangeText={v=>{setQ(v);setPage(1);}}/>{selected&&<Text style={ui.badge}>Selecionado: {selected.name}</Text>}{loading&&<Text>Buscando geradores...</Text>}{!!searchError&&<Text accessibilityRole="alert">{searchError}</Text>}{!loading&&!searchError&&!directory?.items.length&&<Text>Nenhum gerador encontrado.</Text>}{!loading&&!searchError&&directory?.items.map(g=><FieldButton key={g.id} secondary={selected?.id!==g.id} label={[g.name,g.companyName,g.neighborhood].filter(Boolean).join(" · ")} disabled={!editable} onPress={()=>{setSelected(g);const a=fieldAddress(g);setAddress(a==="Endereço não informado"?"":a);}}/>)}{editable&&!loading&&!searchError&&<Pager pagination={directory?.pagination} onPage={setPage}/>}</>:<FieldInput label="Pessoa ou local (opcional)" value={name} maxLength={150} editable={editable} onChangeText={setName}/>}
+   <FieldInput label={mode==="GENERATOR"?"Endereço da retirada (opcional)":"Endereço onde a coleta foi efetuada *"} value={address} maxLength={500} editable={editable} onChangeText={setAddress}/>
+   <label style={{fontSize:15,fontWeight:600,color:"#153D2C"}}>Data e hora da coleta<input type="datetime-local" value={date} disabled={!editable} onChange={e=>setDate(e.target.value)} style={{display:"block",boxSizing:"border-box",width:"100%",maxWidth:"100%",fontSize:16,padding:14,border:"1px solid #BCCFC2",borderRadius:12,marginTop:6}}/></label>
+   <FieldInput label="Equipe que realizou a coleta (opcional)" value={team} maxLength={300} editable={editable} onChangeText={setTeam}/></View>
+   <View style={ui.card}><Text style={ui.heading}>2. Quais materiais foram coletados?</Text><Text style={ui.muted}>Use o catálogo, uma descrição ou ambos. Quantidade é opcional; deixe em branco se ainda não houve pesagem. Litros e quilos ficam separados.</Text>{materials.map(m=><View key={m.id} style={ui.card}><Text style={ui.heading}>{m.name}</Text><Text style={ui.muted}>{m.category}</Text><FieldInput label={`Quantidade de ${m.name} (${fieldQuantity(1,m.defaultUnit).replace(/^1 /,"")}) — opcional`} value={m.quantity||""} editable={editable} keyboardType="decimal-pad" onChangeText={v=>setMaterials(items=>items.map(i=>i.id===m.id?{...i,quantity:v}:i))}/><FieldButton secondary label={`Remover ${m.name}`} disabled={!editable} onPress={()=>setMaterials(items=>items.filter(i=>i.id!==m.id))}/></View>)}<FieldButton secondary label={catalogOpen?"Fechar catálogo da cooperativa":"Selecionar materiais do catálogo"} disabled={!editable} onPress={()=>setCatalogOpen(v=>!v)}/>
+   {catalogOpen&&<View style={ui.card}><FieldInput label="Buscar material no catálogo" value={catalogQuery} maxLength={100} editable={editable} onChangeText={v=>{setCatalogQuery(v);setCatalogPage(1);}}/>{catalogLoading&&<Text>Carregando catálogo...</Text>}{!!catalogError&&<><Text accessibilityRole="alert">{catalogError} Você pode continuar usando a descrição dos materiais.</Text><FieldButton secondary label="Tentar carregar catálogo novamente" disabled={!editable||catalogLoading} onPress={()=>setCatalogRevision(v=>v+1)}/></>}{!catalogLoading&&!catalogError&&!catalog?.items.length&&<Text>Nenhum material encontrado. Você pode usar a descrição abaixo.</Text>}{!catalogLoading&&!catalogError&&catalog?.items.map(m=><FieldButton key={m.id} label={`${materials.some(i=>i.id===m.id)?"Selecionado":"Adicionar"}: ${m.name}`} secondary disabled={!editable||materials.some(i=>i.id===m.id)||materials.length>=100} onPress={()=>setMaterials(items=>[...items,m])}/>)}{!catalogLoading&&!catalogError&&<Pager pagination={catalog?.pagination} onPage={setCatalogPage}/>}</View>}
+   <FieldInput label="Descrição dos materiais (opcional)" value={description} maxLength={1500} editable={editable} onChangeText={setDescription} multiline/><FieldInput label="Observações (opcional)" value={notes} maxLength={3000} editable={editable} onChangeText={setNotes} multiline/><FieldButton label="Revisar coleta" disabled={!editable} onPress={()=>{const invalid=validate();setError(invalid);if(!invalid)setReview(true);}}/></View>
+  </>}
+  <View style={ui.card}><Text style={ui.heading}>Coletas registradas pela cooperativa</Text><FieldButton label="Atualizar registros" secondary disabled={historyLoading||busy} onPress={()=>setHistoryRevision(v=>v+1)}/>{historyLoading&&<Text>Atualizando histórico...</Text>}{!!historyError&&<Text accessibilityRole="alert">{historyError}</Text>}{recent?.items.map(c=><View key={c.id} style={ui.card}><Text style={ui.heading}>{c.intakeOrigin?.name||"Origem não identificada"}</Text><Text>{fieldLabels[c.status]||c.status} · coleta em {fieldDate(c.collectedAt)}</Text>{!!c.intakeOrigin?.team&&<Text>Equipe: {c.intakeOrigin.team}</Text>}{c.collectionMaterials?.map(m=><Text key={m.id}>{m.nameSnapshot}: {m.reportedQuantity==null?"quantidade a conferir":fieldQuantity(m.quantity,m.unit)}</Text>)}{!!c.intakeOrigin?.description&&<Text>{c.intakeOrigin.description}</Text>}<Text style={ui.small}>Protocolo: {c.id}</Text>{c.status==="COLLECTED"&&<FieldButton secondary label={`Confirmar chegada da coleta ${c.id}`} disabled={busy||!!pending} onPress={()=>setArriving(c)}/>}</View>)}{!historyError&&!historyLoading&&!recent?.items.length&&<Text>Nenhuma coleta registrada.</Text>}{recent&&<Pager pagination={recent.pagination} onPage={setHistoryPage}/>}</View>
+ </FieldPage>;
 }
