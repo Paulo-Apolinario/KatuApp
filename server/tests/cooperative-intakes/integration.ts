@@ -1,3 +1,4 @@
+import {fieldCompletionTests} from "./field-completion.integration";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -145,6 +146,7 @@ async function main() {
     const conflicts = await prisma.$queryRaw<any[]>(Prisma.sql`${relations("coop-a", q, new Date())} SELECT bucket FROM operations WHERE id=${anonymous.id}`);
     assert.equal(conflicts[0].bucket, "CONFLICT");
     console.log("PASS: generator delivery, tenant isolation, permissions, avulso compatibility, cooperative pickup, arrival, idempotency, kg/liters, history and analytics");
+    await fieldCompletionTests(app);
     if(process.env.KATUA_PANEL_CONTINUATION_BROWSER){
       await app.listen({host:"127.0.0.1",port:3351});
       const token=app.jwt.sign({sub:"a",role:"COOPERATIVE",authVersion:0});
@@ -160,7 +162,7 @@ async function main() {
       const token=app.jwt.sign({sub:"ui",role:"COOPERATIVE",authVersion:0});
       const child=spawn(process.execPath,[process.env.KATUA_FIELD_PICKUP_BROWSER],{stdio:"inherit",env:{...process.env,FIELD_PICKUP_UI_TOKEN:token}});
       assert.equal(await new Promise(resolve=>child.once("exit",resolve)),0);
-      assert.equal(await prisma.collection.count({where:{cooperativeId:"coop-ui"}}),2);assert.equal(await prisma.extraCollectionOrder.count({where:{cooperativeId:"coop-ui"}}),0);assert.equal(await prisma.wasteStockLot.count({where:{cooperativeId:"coop-ui"}}),0);
+      assert.equal(await prisma.collection.count({where:{cooperativeId:"coop-ui"}}),3);assert.equal(await prisma.extraCollectionOrder.count({where:{cooperativeId:"coop-ui"}}),0);assert.equal(await prisma.wasteStockLot.count({where:{cooperativeId:"coop-ui"}}),2);
     }
   } finally { await app.close(); await prisma.$disconnect(); }
 }

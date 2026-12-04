@@ -303,7 +303,7 @@ export async function wasteWorkspaceRoutes(app: FastifyInstance) {
                   where: {
                     status: "ACTIVE",
                   },
-                  select: { id: true, type: true, quantity: true, destinationName: true, destinationDate: true,
+                  select: { id: true, type: true, quantity: true, metadata: true, destinationName: true, destinationDate: true,
                     stockLot: { select: { id: true, code: true, lotCode: true, status: true, availableQuantity: true,
                       movements: { where: { kind: { in: ["SALE", "DONATION", "DIRECT_DESTINATION", "DISPOSAL"] } }, orderBy: [{ movementDate: "desc" }, { id: "desc" }], take: 5, select: { id: true, kind: true, quantity: true, destinationName: true, movementDate: true } },
                       _count: { select: { movements: true } },

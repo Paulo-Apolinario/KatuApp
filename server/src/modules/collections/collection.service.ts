@@ -1,3 +1,4 @@
+import { completeFieldIntake } from "../material-intakes/complete-field-intake";
 import { catalogDeclaration } from "../impact/material-profile";
 import { type HistoryPage, pageResult } from "../../shared/history-page";
 import { creditedKg } from "../collector-teams/team.model";
@@ -378,8 +379,9 @@ export class CollectionService {
     return prisma.$transaction(async tx=>{
       await tx.$queryRaw`SELECT id FROM "Cooperative" WHERE id=${ctx.cooperativeId} FOR UPDATE`;
       const old=await tx.collection.findUnique({where:{intakeOperationId:input.operationId}});
-      if(old){if(old.cooperativeId!==ctx.cooperativeId||old.intakeHash!==hash)throw new CollectionDomainError("Protocolo já usado com outros dados.",{statusCode:409,code:"INTAKE_CONFLICT"});return old;}
-      let origin={...input.origin};
+      if(old){if(old.cooperativeId!==ctx.cooperativeId||old.intakeHash!==hash)throw new CollectionDomainError("Protocolo já usado com outros dados.",{statusCode:409,code:"INTAKE_CONFLICT"});return tx.collection.findUniqueOrThrow({where:{id:old.id},include:{collectionMaterials:true}});}
+      if(input.processingMode && (!input.performedByCooperative || input.kind!=="PICKUP" || (input.processingMode==="COMPLETE" && (!input.fieldConfirmed || !input.fieldMaterials?.length || input.fieldMaterials.some((m:any)=>m.quantity==null)))))throw new CollectionDomainError("Revise a conferência e o modo de processamento.",{statusCode:400,code:"FIELD_COMPLETION_INVALID"});
+      let origin={...input.origin,...(input.processingMode?{processingMode:input.processingMode,entrySource:"COOPERATIVE_FIELD_APP",pendingReason:input.processingMode==="MIXED_BAG"?"MIXED_BAG":input.processingMode==="PENDING_WEIGHT"?"WEIGHING":null}: {})};
       if(input.generatorId){
         const generator=await tx.generator.findFirst({where:{id:input.generatorId,cooperativeId:ctx.cooperativeId}});
         if(!generator)throw new CollectionDomainError("Gerador não encontrado nesta cooperativa.",{statusCode:404,code:"INTAKE_GENERATOR_NOT_FOUND"});
@@ -414,7 +416,7 @@ export class CollectionService {
       const c=await tx.collection.create({data:{cooperativeId:ctx.cooperativeId,intakeKind:input.kind,generatorId:input.generatorId||null,intakeDelivererId:input.delivererId||null,intakeOrigin:origin,intakeOperationId:input.operationId,intakeHash:hash,notes:input.notes||null,
         collectorId:direct?null:collectorId,driverId:direct?null:driverId,vehicleId:direct?null:vehicleId,routeId:direct?null:route?.id||null,
         routePoint:{kind:"ADDRESS",key:input.operationId,name:origin.name|| (direct?"Entrega avulsa":"Coleta em endereço avulso"),address:origin.address||(direct?"Entrega na sede da cooperativa":"Endereço não informado"),latitude:origin.latitude??null,longitude:origin.longitude??null},
-        status:direct?"RECEIVED":input.performedByCooperative?"COLLECTED":"PENDING",collectedAt:input.performedByCooperative?fieldDate:null,receivedAt:direct?now:null,receivedByUserId:direct?userId:null}});
+        status:direct?"RECEIVED":input.performedByCooperative?"COLLECTED":"PENDING",fieldCompletedByUserId:input.performedByCooperative?userId:null,collectedAt:input.performedByCooperative?fieldDate:null,receivedAt:direct?now:null,receivedByUserId:direct?userId:null}});
       if(fieldMaterials.length){
         const actor=await tx.user.findUniqueOrThrow({where:{id:userId},select:{displayName:true}});
         await this.createCollectedMaterials(tx,c,fieldMaterials,userId,actor.displayName,fieldDate);
@@ -425,8 +427,9 @@ export class CollectionService {
       }
       if(!direct&&route?.teamId)await snapshotCollectionTeam(tx,c.id,ctx.cooperativeId!,route.teamId,route.collectorIds);
       if(!direct&&route)await tx.route.update({where:{id:route.id},data:{collectionOrder:{push:c.id},revision:{increment:1}}});
+      if(input.processingMode==="COMPLETE")await completeFieldIntake(tx,c.id,ctx.cooperativeId!,userId,now);
       return tx.collection.findUniqueOrThrow({where:{id:c.id},include:{collectionMaterials:true}});
-    });
+    },{timeout:20000});
   }
   async arriveIntake(userId:string,role:string,id:string){
     const ctx=await this.getAccessContext(userId,role);if(ctx.role!=="COOPERATIVE")throw new CollectionDomainError("Sem permissão.",{statusCode:403,code:"INTAKE_FORBIDDEN"});

@@ -12,7 +12,7 @@ import {
 const actions = [
   [
     "Registrar coleta em campo",
-    "Registro direto, sem aprovação de ordem extra",
+    "Pesagem, estoque e lotes pelo app",
     "checkmark-circle-outline",
     "coleta-cooperativa",
   ],

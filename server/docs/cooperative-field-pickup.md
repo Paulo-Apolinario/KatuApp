@@ -1,48 +1,41 @@
-# Registro direto de coletas no app web da cooperativa
+# Coletas em campo pelo administrador da cooperativa
 
-Acesso: Gestão em campo → Registrar coleta em campo (`/coleta-cooperativa`). Exclusivo do perfil COOPERATIVE da cooperativa autenticada. APKs não foram alterados.
+Web: `/coleta-cooperativa`, menu Gestão em campo → Registrar coleta em campo. Perfil COOPERATIVE e somente a cooperativa da sessão. APKs não foram alterados.
 
-## Operação
+## Operação atual
 
-1. Selecionar gerador cadastrado ou pessoa/local sem cadastro. Gerador pode ser encontrado pelo nome/local; seus dados de origem são resolvidos novamente no servidor. O endereço de um gerador pode ser complementado, mas não bloqueia o registro se não estiver disponível. Endereço avulso exige ao menos cinco caracteres.
-2. Informar data/hora da coleta e, opcionalmente, identificação textual da equipe. A equipe informada não atribui produção individual.
-3. Selecionar materiais do catálogo da própria cooperativa e informar quantidades, se conhecidas. Descrição livre pode ser usada com ou sem catálogo. Quantidades são opcionais; não há conversão de litros para kg.
-4. Revisar e registrar. A coleta entra em COLLECTED, com data de execução, origem, autoria e protocolo, diretamente no histórico/listas. Não gera Schedule nem ExtraCollectionOrder e não depende de aprovação no painel.
-5. Na chegada física à sede, confirmar o recebimento pelo app. A ação muda a coleta para RECEIVED e é repetível sem duplicação.
-6. Conferir as quantidades e continuar triagem/encaminhamento no fluxo existente do painel. Quantidade informada em campo não equivale a conferência e não cria estoque ou lote.
+1. Escolher a condição do material:
+   - **Pesada e separada**: selecionar materiais do catálogo e preencher todas as quantidades positivas (até três casas decimais). Na revisão, confirmar identificação e pesagem. Concluir coleta e gerar lotes executa todo o processo no app.
+   - **Sem pesagem completa**: registrar os materiais conhecidos, quantidades opcionais e/ou descrição. A sede continua a pesagem e conferência; nenhum lote é criado nesta etapa.
+   - **Bag misturada**: descrever as bags, sem lançar materiais separados ou pesos por tipo. A sede seleciona esta mesma coleta em Triagem e bags e registra bruto/tara e os materiais separados que gerarão os lotes.
+2. Selecionar gerador cadastrado ou informar pessoa/local sem cadastro. O servidor resolve os dados do gerador. Endereço complementar é opcional para gerador cadastrado; para local avulso exige cinco caracteres.
+3. Informar data/hora da retirada, equipe textual opcional, descrição e observações. A equipe textual não distribui produção individual.
+4. Revisar e confirmar. O resultado mostra lotes gerados ou motivo da pendência. Não há botão de confirmar chegada no app web.
 
 ## Integridade
 
-- `POST /material-intakes` reutiliza o fluxo existente com `performedByCooperative:true`. Campos novos: `collectedAt`, `fieldMaterials:[{wasteTypeId,quantity?}]`, `origin.team`.
-- Materiais sem quantidade são gravados com quantity 0 e reportedQuantity null, com indicação de pesagem pendente. O valor 1 usado internamente para validar metadados não é persistido.
-- O servidor resolve nomes, unidades e categorias do catálogo ativo da própria cooperativa. Material estrangeiro/inativo, duplicado, quantidade zero/negativa ou com mais de três casas são rejeitados. Datas futuras além de cinco minutos são rejeitadas.
-- Valores informados em kg/t compõem a massa executada e o total do gerador uma única vez. A conferência posterior usa o fluxo existente de revisão, preservando o valor informado e aplicando eventual diferença. Litros/unidades não são contados como massa.
-- Nenhum lote ou movimento de estoque é criado pelo registro em campo. Entrada material continua sem conferência (`quantityReviewVersion=0`). Não se pode registrar pesagem inicial novamente para materiais já informados; usa-se a conferência existente após recebimento.
-- Protocolo UUID e hash são verificados em transação. Reenvio idêntico retorna a mesma coleta; dados diferentes com o mesmo protocolo geram conflito.
-- O app guarda o corpo enviado em sessionStorage, separado por usuário, antes da requisição. Uma resposta perdida pode ser consultada/repetida pelo mesmo protocolo após recarregar a aba. Não é uma fila offline: é necessária conexão para confirmação. Ao fechar a aba ou limpar o armazenamento, sessionStorage pode ser perdido; conferir o histórico antes de registrar outra coleta.
-- A requisição é vinculada ao proprietário da sessão; trocar a conta não permite reenviar a operação de outro usuário. A tela é reiniciada por ID do usuário.
-- Histórico próprio, paginado, usando `GET /material-intakes?performedByCooperative=true&page=1`. Entregas diretas e coletas comuns não se misturam nessa listagem.
+`POST /material-intakes`: `performedByCooperative:true`, `processingMode: COMPLETE | PENDING_WEIGHT | MIXED_BAG`, `fieldConfirmed:true` obrigatório para COMPLETE, `collectedAt`, `fieldMaterials:[{wasteTypeId,quantity?}]`, `origin.team`.
 
-## Validação
+COMPLETE executa em uma única transação: coleta/material/entrada, conferência versão 1, destinação STOCK com evento de auditoria e movimentação FIELD_IN com autor/saldos anterior e posterior, um lote disponível por material e status COMPLETED. O gerador é creditado uma única vez. Litros/unidades/m³ permanecem em suas unidades e não somam massa em kg; toneladas seguem a conversão existente.
 
-`npm run check` na raiz e no server; `npm run build` no server; `npm run export:web` na raiz.
+A aceitação pelo administrador **em campo** é registrada automaticamente em receivedAt/receivedByUserId com `receiptLocation:FIELD`. Isso mantém relatórios e Analytics atualizados; não representa chegada à sede e não exige nova ação de recebimento. Autor, data de execução, conclusão, conferência e lotes ficam vinculados. Metadados `completedInField`, `entrySource:COOPERATIVE_FIELD_APP`, `stockPostedAt` e `fieldStockLots` identificam a operação. O lote registra a origem e o local como registro em campo; o local físico pode ser complementado depois.
 
-API: na pasta server, `KATUA_VALIDATION_TOOLS=/caminho/node_modules node tests/cooperative-intakes/run.mjs`.
+PENDING_WEIGHT e MIXED_BAG ficam COLLECTED e não geram lotes. Motivos WEIGHING/MIXED_BAG aparecem no painel. Quantidade não informada usa quantity 0/reportedQuantity null e aparece como “Quantidade a conferir”. A conversão elegível para bag conserva collectionId e metadados, inclusive depois da chegada registrada pela sede. Coleta já pesada por tipo não pode ser recebida outra vez como bag.
 
-API + app compilado + Chromium: adicionar `KATUA_FIELD_PICKUP_BROWSER=/caminho/KatuApp/server/tests/cooperative-intakes/field-pickup.browser.mjs` ao comando anterior. Ferramentas de validação: PGlite, pglite-socket, Playwright e @sparticuz/chromium.
+O servidor valida catálogo ativo, cooperativa, unidades compatíveis, quantidades, duplicidades e data não futura além de cinco minutos. Erro em qualquer material desfaz a operação inteira, incluindo lotes e totais. Bloqueios de cooperativa/catálogo e UUID+hash protegem contra duplicação em reenvios concorrentes; protocolo com dados alterados é rejeitado. Não se cria Schedule ou ExtraCollectionOrder. Clientes antigos sem processingMode mantêm o comportamento anterior, sem transformar retroativamente registros em estoque.
 
-Os testes usam banco descartável. Cobrem registro de campo sem aprovação, origem/tenant, data, catálogo opcional, descrição sem pesagem, materiais desconhecidos, quantidades inválidas, kg/litros, reenvio, recarga após resposta perdida, chegada repetida, conferência posterior, total do gerador sem duplicação, histórico e tela desktop/móvel sem erros JavaScript.
+O app guarda o payload em sessionStorage por usuário antes do envio. Resposta perdida permite reenvio idêntico após recarga sem duplicar coleta/lotes. É necessária conexão; não é fila offline. Ao fechar a aba ou limpar armazenamento, conferir o histórico antes de cadastrar novamente. Troca de usuário não permite reenviar operação de outra sessão. Payload antigo pendente é preservado, sem conversão automática para COMPLETE.
 
-Não há nova migração nesta entrega. Publicar API antes de exportar o app web. Nenhuma mudança no painel React/Vite nesta entrega.
+## Painel
 
+Entradas e coletas avulsas e Resíduos coletados têm filtros, autoria, datas e situação “Concluída no app · estoque atualizado” ou pendência de sede. Coletas concluídas dão acesso aos lotes e não pedem nova chegada/conferência. Estoque e Movimentações identificam a entrada pelo app.
 
-## Continuidade no painel da cooperativa
+Para pesagem pendente: receber/conferir/encaminhar pela sede. Para bag: abrir Triagem e bags e selecionar a coleta existente pelo código. A triagem forma os lotes somente pelo material separado.
 
-- Entradas e coletas avulsas identifica o executor cooperativa, autor, equipe e data da coleta e oferece filtro exclusivo. A quantidade deixada em branco aparece como “Quantidade a conferir”.
-- Resíduos coletados também oferece filtro “Coletas pela cooperativa”, preserva a origem e distingue valores preliminares de saldos conferidos. O recebimento pode ser confirmado no painel ou no app.
-- Materiais por tipo: confirmar chegada → conferir quantidades → encaminhar ao estoque (cria lote) ou a outra movimentação. Nenhum lote é criado pelo simples registro em campo.
-- Bag misturada: para coleta sem materiais/peso/conferência registrados, selecionar a mesma coleta em Triagem e bags; a chegada pode já estar confirmada. O seletor mostra o código da coleta. A triagem cria lotes apenas pelos materiais efetivamente separados.
-- A conversão para bag mantém o mesmo collectionId e os metadados de campo. Ela continua no histórico do app e no filtro do painel. As operações comuns de pesagem/destinação ficam substituídas pelo acesso à triagem para proteger o livro de movimentações da bag.
-- Coleta já pesada por tipo não pode ser convertida em bag: não registrar o mesmo material novamente.
+## Validação e publicação
 
-Validação local: testes de API em PostgreSQL descartável (PGlite), recebimento, conferência, destino em litros, replay de destino/bag, isolamento de cooperativas, triagem e criação de lotes; navegador Chromium com painel e API reais; build da API e painel; ESLint dos componentes alterados e testes de unidades. O teste visual adicional está em Katua_Web/frontend/tests/cooperative-field-panel.browser.mjs e pode ser acionado pelo runner de intakes com KATUA_PANEL_CONTINUATION_BROWSER apontando para ele e KATUA_VALIDATION_TOOLS apontando para as dependências locais de validação. Nenhuma migração de banco é necessária nesta continuidade.
+Sem nova migração. Publicar API, app web e painel React/Vite, nessa ordem. `npm run check` na raiz/server; `npm run build` no server/painel; `npm run export:web` na raiz.
+
+Na pasta server: `KATUA_VALIDATION_TOOLS=/pasta/das/ferramentas node tests/cooperative-intakes/run.mjs`. Ferramentas: pacote com PGlite, pglite-socket, Playwright e @sparticuz/chromium. API + app compilado: adicionar `KATUA_FIELD_PICKUP_BROWSER=/caminho/KatuApp/server/tests/cooperative-intakes/field-pickup.browser.mjs`. Painel + API: em execução separada, adicionar `KATUA_PANEL_CONTINUATION_BROWSER=/caminho/Katua_Web/frontend/tests/cooperative-field-panel.browser.mjs`. Compatibilidade visual: tests/cooperative-intakes/browser.mjs com KATUA_PANEL_DIST apontando para o build local do painel. Os testes usam banco descartável.
+
+Cobertura: conclusão atômica/estoque/litros/kg/auditoria/Analytics, autorização/escopo, catálogo/unidade/quantidade inválidos, rollback após lote parcial, reenvio idêntico e concorrente/recarga, três condições do material, vínculo com bag, origem, visualização móvel/desktop e ausência de novas tarefas de chegada/conferência para coletas concluídas.
