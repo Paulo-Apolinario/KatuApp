@@ -161,14 +161,15 @@ export async function receive(
               "Este recebimento já foi encerrado. Registre uma nova entrada.",
             );
         } else if (
-          collection.status !== "COLLECTED" ||
-          collection.receivedAt ||
+          !["COLLECTED", "RECEIVED"].includes(collection.status) ||
+          (collection.status === "COLLECTED" && collection.receivedAt) ||
+          collection.quantityReviewVersion > 0 ||
           collection.collectionMaterials.length ||
           collection.collectionWasteEntries.length ||
           collection.totalWeightKg !== 0
         )
           fail(
-            "Vincule apenas uma coleta ainda não recebida e sem materiais/peso registrados, ou um recebimento de bags em aberto. Não é criada uma segunda entrada para uma coleta já pesada.",
+            "Vincule apenas uma coleta sem materiais/peso ou conferência registrados, ou um recebimento de bags em aberto. Não é criada uma segunda entrada para uma coleta já pesada.",
           );
         if (collection.generatorId) {
           if (data.generatorIds.some((id) => id !== collection!.generatorId))
@@ -247,7 +248,11 @@ export async function receive(
         data: {
           intakeKind: "MIXED_BAG",
           intakeOrigin:
-            collection.intakeKind === "MIXED_BAG" ? undefined : origin,
+            collection.intakeKind === "MIXED_BAG" ? undefined : {
+              ...(collection.intakeOrigin && typeof collection.intakeOrigin === "object" && !Array.isArray(collection.intakeOrigin) ? collection.intakeOrigin : {}),
+              ...origin,
+              name: (collection.intakeOrigin as any)?.name || origin.name,
+            },
           status: collection.status === "SORTING" ? "SORTING" : "RECEIVED",
           receivedAt: collection.receivedAt || now,
           receivedByUserId: collection.receivedByUserId || ctx.userId,

@@ -32,7 +32,7 @@ const query = z
     status: z.string().max(30).optional(),
     category: z.string().max(100).optional(),
     itemId: z.string().max(100).optional(),
-    origin: z.enum(["PEV", "GENERATOR", "EXTRA", "OTHER"]).optional(),
+    origin: z.enum(["PEV", "GENERATOR", "EXTRA", "OTHER", "COOPERATIVE"]).optional(),
     dateFrom: z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -144,6 +144,8 @@ function collectionWhere(
         status: { in: ["COLLECTED", "RECEIVED", "SORTING", "COMPLETED"] },
       });
   }
+  if (q.origin === "COOPERATIVE")
+    conditions.push({ intakeOrigin: { path: ["performedBy"], equals: "COOPERATIVE" } });
   if (q.origin === "PEV") conditions.push({ binId: { not: null } });
   if (q.origin === "GENERATOR")
     conditions.push({ generatorId: { not: null }, extraOrder: { is: null } });
@@ -273,6 +275,9 @@ export async function wasteWorkspaceRoutes(app: FastifyInstance) {
             id: true,
             scheduleId: true,
             routePoint: true,
+            intakeKind: true,
+            intakeOrigin: true,
+            collectionMaterials: { select: { id: true, nameSnapshot: true, unit: true, quantity: true, reportedQuantity: true, wasteTypeId: true } },
             schedule: { select: { pickupAddress: true, requestedBy: { select: { displayName: true } } } },
             status: true,
             collectedAt: true,

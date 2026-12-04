@@ -34,3 +34,15 @@ API + app compilado + Chromium: adicionar `KATUA_FIELD_PICKUP_BROWSER=/caminho/K
 Os testes usam banco descartável. Cobrem registro de campo sem aprovação, origem/tenant, data, catálogo opcional, descrição sem pesagem, materiais desconhecidos, quantidades inválidas, kg/litros, reenvio, recarga após resposta perdida, chegada repetida, conferência posterior, total do gerador sem duplicação, histórico e tela desktop/móvel sem erros JavaScript.
 
 Não há nova migração nesta entrega. Publicar API antes de exportar o app web. Nenhuma mudança no painel React/Vite nesta entrega.
+
+
+## Continuidade no painel da cooperativa
+
+- Entradas e coletas avulsas identifica o executor cooperativa, autor, equipe e data da coleta e oferece filtro exclusivo. A quantidade deixada em branco aparece como “Quantidade a conferir”.
+- Resíduos coletados também oferece filtro “Coletas pela cooperativa”, preserva a origem e distingue valores preliminares de saldos conferidos. O recebimento pode ser confirmado no painel ou no app.
+- Materiais por tipo: confirmar chegada → conferir quantidades → encaminhar ao estoque (cria lote) ou a outra movimentação. Nenhum lote é criado pelo simples registro em campo.
+- Bag misturada: para coleta sem materiais/peso/conferência registrados, selecionar a mesma coleta em Triagem e bags; a chegada pode já estar confirmada. O seletor mostra o código da coleta. A triagem cria lotes apenas pelos materiais efetivamente separados.
+- A conversão para bag mantém o mesmo collectionId e os metadados de campo. Ela continua no histórico do app e no filtro do painel. As operações comuns de pesagem/destinação ficam substituídas pelo acesso à triagem para proteger o livro de movimentações da bag.
+- Coleta já pesada por tipo não pode ser convertida em bag: não registrar o mesmo material novamente.
+
+Validação local: testes de API em PostgreSQL descartável (PGlite), recebimento, conferência, destino em litros, replay de destino/bag, isolamento de cooperativas, triagem e criação de lotes; navegador Chromium com painel e API reais; build da API e painel; ESLint dos componentes alterados e testes de unidades. O teste visual adicional está em Katua_Web/frontend/tests/cooperative-field-panel.browser.mjs e pode ser acionado pelo runner de intakes com KATUA_PANEL_CONTINUATION_BROWSER apontando para ele e KATUA_VALIDATION_TOOLS apontando para as dependências locais de validação. Nenhuma migração de banco é necessária nesta continuidade.

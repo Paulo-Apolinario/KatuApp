@@ -124,8 +124,9 @@ export async function mixedBagRoutes(app: FastifyInstance) {
                 status: { in: ["RECEIVED", "SORTING"] },
               },
               {
-                status: "COLLECTED",
-                receivedAt: null,
+                status: { in: ["COLLECTED", "RECEIVED"] },
+                quantityReviewVersion: 0,
+                OR: [{ status: "RECEIVED" }, { receivedAt: null }],
                 totalWeightKg: 0,
                 collectionMaterials: { none: {} },
                 collectionWasteEntries: { none: {} },
@@ -135,6 +136,7 @@ export async function mixedBagRoutes(app: FastifyInstance) {
           select: {
             id: true,
             intakeKind: true,
+            intakeOrigin: true,
             generator: { select: { name: true } },
             route: { select: { name: true } },
             createdAt: true,
